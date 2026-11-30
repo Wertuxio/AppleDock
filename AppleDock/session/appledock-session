@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# AppleDock X11 session — opens a GNOME-like desktop built on Openbox,
+# picom and AppleDock. Installed to ~/.local/bin/appledock-session.
+#
+# --check  verify that everything needed is present, then exit.
+
+set -u
+
+HOME_DIR="@HOME@"
+export HOME="$HOME_DIR"
+# LXQt остаётся «движком» для апплетов, но сессия называется AppleDock.
+export XDG_CURRENT_DESKTOP=LXQt:AppleDock
+export DESKTOP_SESSION=appledock
+export XDG_SESSION_DESKTOP=appledock
+
+if [[ -r "$HOME_DIR/.xprofile" ]]; then
+    # shellcheck disable=SC1090
+    source "$HOME_DIR/.xprofile"
+fi
+
+case ":${GTK_MODULES:-}:" in
+    *:appmenu-gtk-module:*) ;;
+    *) export GTK_MODULES="${GTK_MODULES:+${GTK_MODULES}:}appmenu-gtk-module" ;;
+esac
+
+if [[ "${1:-}" == "--check" ]]; then
+    status=0
+    for file in \
+        "$HOME_DIR/.local/bin/appledock" \
+        "$HOME_DIR/.config/openbox/rc.xml" \
+        "$HOME_DIR/.config/picom.conf" \
+        "$HOME_DIR/.config/appledock/config.json"; do
+        if [[ -e "$file" ]]; then
+            printf '  [ok] %s\n' "$file"
+        else
+            printf '  [!!] нет: %s\n' "$file"
+            status=1
+        fi
+    done
+    for command_name in openbox picom pcmanfm-qt; do
+        if command -v "$command_name" >/dev/null 2>&1; then
+            printf '  [ok] команда %s\n' "$command_name"
+        else
+            printf '  [!!] нет команды %s\n' "$command_name"
+            status=1
+        fi
+    done
+    if [[ "$status" -eq 0 ]]; then
+        printf 'SESSION_OK\n'
+    fi
+    exit "$status"
+fi
+
+# --- Session bus -----------------------------------------------------------
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-launch >/dev/null 2>&1; then
+    eval "$(dbus-launch --sh-syntax --exit-with-session)"
+fi
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    dbus-update-activation-environment --all >/dev/null 2>&1 || true
+fi
+
+# --- Раскладки из настроек; переключение настраивает Openbox --------------
+export XKB_DEFAULT_LAYOUT=us,ru
+export XKB_DEFAULT_OPTIONS=
+if [[ -x "$HOME_DIR/.local/bin/appledock" ]]; then
+    "$HOME_DIR/.local/bin/appledock" layout-apply >/dev/null 2>&1 || true
+elif command -v setxkbmap >/dev/null 2>&1; then
+    setxkbmap -layout us,ru -option '' >/dev/null 2>&1 || true
+fi
+
+PIDS=()
+spawn() {
+    local name="$1"
+    shift
+    if command -v "$name" >/dev/null 2>&1; then
+        "$name" "$@" >/dev/null 2>&1 &
+        PIDS+=("$!")
+    fi
+}
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+mkdir -p "$RUNTIME_DIR/appledock"
+printf '%s\n' "$$" > "$RUNTIME_DIR/appledock/session.pid"
+
+cleanup() {
+    trap - EXIT INT TERM
+    rm -f "$RUNTIME_DIR/appledock/session.pid"
+    if [[ -x "$HOME_DIR/.local/bin/appledock" ]]; then
+        "$HOME_DIR/.local/bin/appledock" stop >/dev/null 2>&1 || true
+    fi
+    local pid
+    for pid in "${PIDS[@]:-}"; do
+        [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
+    done
+    pkill -x picom 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+# --- Desktop, agents, applets ----------------------------------------------
+spawn pcmanfm-qt --profile lxqt --desktop
+spawn lxqt-policykit-agent
+spawn nm-applet
+spawn blueman-applet
+
+# --- Compositor ------------------------------------------------------------
+if ! pgrep -x picom >/dev/null 2>&1; then
+    spawn picom --config "$HOME_DIR/.config/picom.conf" --daemon
+fi
+
+# --- Window manager (the session lives as long as Openbox lives) ----------
+spawn openbox --config-file "$HOME_DIR/.config/openbox/rc.xml"
+WM_PID="${PIDS[${#PIDS[@]}-1]:-}"
+sleep 0.8
+
+# Явно применяем обои из LXQt-профиля ( иначе pcmanfm может не найти их,
+# когда XDG_CURRENT_DESKTOP содержит AppleDock ).
+wallpaper_conf="$HOME_DIR/.config/pcmanfm-qt/lxqt/settings.conf"
+if [[ -r "$wallpaper_conf" ]] && command -v pcmanfm-qt >/dev/null 2>&1; then
+    wallpaper="$(sed -n 's/^Wallpaper=//p' "$wallpaper_conf" | head -n 1)"
+    if [[ -n "$wallpaper" && -f "$wallpaper" ]]; then
+        pcmanfm-qt --profile lxqt --set-wallpaper "$wallpaper" >/dev/null 2>&1 || true
+    fi
+fi
+
+if [[ -x "$HOME_DIR/.local/bin/appledock" ]]; then
+    "$HOME_DIR/.local/bin/appledock" start >/dev/null 2>&1 || true
+fi
+
+if [[ -n "$WM_PID" ]]; then
+    wait "$WM_PID" 2>/dev/null || true
+else
+    wait
+fi

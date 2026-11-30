@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Exec=@HOME@/.local/bin/appledock-session
+TryExec=openbox
+Name=AppleDock
+Comment=AppleDock X11 session — Openbox + picom + macOS-style dock and menu bar
+Icon=appledock
+Keywords=appledock;macos;openbox;x11;
